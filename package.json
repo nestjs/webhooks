@@ -111,6 +111,7 @@
   "lint-staged": {
     "**/*.{ts,json}": []
   },
+  "homepage": "https://docs.nestjs.com/http/webhooks",
   "repository": {
     "type": "git",
     "url": "https://github.com/nestjs/webhooks"
