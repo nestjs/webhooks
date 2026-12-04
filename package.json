@@ -1,6 +1,6 @@
 {
   "name": "@nestjs/webhooks",
-  "version": "0.0.4",
+  "version": "1.0.0",
   "description": "Webhooks for NestJS: send signed, retried webhooks to partners after the transaction commits, and verify the ones you receive on their raw body.",
   "keywords": [
     "nestjs",
