@@ -8,6 +8,8 @@ export type {
   WebhookRetryOptions,
   WebhooksModuleAsyncOptions,
   WebhooksModuleOptions,
+  WebhooksModuleRootOptions,
+  WebhooksModuleStructure,
   WebhooksOptionsFactory,
   WebhookWorkerOptions,
 } from './interfaces/index.js';
