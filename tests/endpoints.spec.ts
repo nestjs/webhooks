@@ -20,6 +20,8 @@ describe('WebhookEndpoints input checks', () => {
     ['a URL that is not a string', { url: 42 }, 'url', /URL is empty/],
     ['an empty URL', { url: '' }, 'url', /URL is empty/],
     ['a URL with a fragment', { url: 'https://a.example/#x' }, 'url', /fragment/],
+    // 424 characters as given, 2,424 as stored and sent: every é is percent-encoded to %C3%A9.
+    ['a URL longer than 2048 characters once encoded', { url: `https://a.example/?note=${'é'.repeat(400)}` }, 'url', /longer than 2048/],
     ['a private address', { url: 'https://10.1.2.3/' }, 'url', /10\.1\.2\.3 is private/],
     ['an IPv6 loopback', { url: 'https://[::1]:8443/' }, 'url', /loopback/],
     ['a cloud metadata address', { url: 'https://[fd00:ec2::254]/' }, 'url', /metadata/],

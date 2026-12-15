@@ -39,6 +39,12 @@ export function checkDestination(
     return { reason: 'the URL is not valid' };
   }
 
+  // Again as it is stored and sent: percent-encoding can make a short URL long (`é` is `%C3%A9`), and an endpoint
+  // created with it would then be refused at every send.
+  if (url.href.length > MAX_URL_LENGTH) {
+    return { reason: `the URL is longer than ${MAX_URL_LENGTH} characters` };
+  }
+
   if (url.protocol !== 'https:' && !(allowHttp && url.protocol === 'http:')) {
     return { reason: allowHttp ? 'only http: and https: URLs are accepted' : 'only https: URLs are accepted' };
   }
