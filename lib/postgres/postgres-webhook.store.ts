@@ -431,7 +431,8 @@ ORDER BY d.created_at DESC, d.id DESC LIMIT ${p.int(limit)} OFFSET ${p.int(offse
     const p = new SqlParams();
     const at = ms(p, now);
     const where = [
-      ...(ids !== undefined ? [p.in('id', [...ids])] : []),
+      // One parameter for the ids: a statement takes at most 65,535, and a retry by ids has no limit.
+      ...(ids !== undefined ? [`id IN (SELECT jsonb_array_elements_text(${p.json(ids)}))`] : []),
       ...(endpointId !== undefined ? [`endpoint_id = ${p.text(endpointId)}`] : []),
       ...(tenant !== undefined ? [p.equals('tenant', tenant)] : []),
       ...(status !== undefined ? [`status = ${p.text(status)}`] : []),

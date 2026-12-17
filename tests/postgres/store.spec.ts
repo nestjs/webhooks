@@ -159,6 +159,14 @@ describe.each(targets)('PostgresWebhookStore $name', ({ open, postgres, skip }) 
     expect(await store.listDeliveries({ messageId: m.id, limit: 6_000 })).toHaveLength(5_000);
   });
 
+  it("retries deliveries by more ids than PostgreSQL's 65,535 parameters", async () => {
+    const m = message();
+    await store.createDeliveries(m, [delivery(m, 'ep_1', { status: 'failed', failureReason: 'exhausted', completedAt: 1_500 })]);
+    const missing = Array.from({ length: 70_000 }, (_, i) => `dlv_missing_${i}`);
+    expect(await store.retryDeliveries({ ids: [...missing, 'dlv_ep_1'] }, 2_000)).toBe(1);
+    expect(await store.getDelivery('dlv_ep_1')).toMatchObject({ status: 'pending', attempts: 0 });
+  });
+
   it("leaves an endpoint that keeps failing unwritten, secrets and all, until a failure disables it", async () => {
     await store.createEndpoint(endpoint());
     const version = async () => (await client.executor.query<{ xmin: string }>(`SELECT xmin::text AS xmin FROM ${SCHEMA}.endpoints WHERE id = 'ep_1'`))[0]!.xmin;
