@@ -149,7 +149,7 @@ class ReceiverModule {}
 
 async function start(adapter: AdapterName, module: Type = ReceiverModule, rawBody = true, logger: CapturingLogger | false = false) {
   const moduleRef = await Test.createTestingModule({ imports: [module] }).compile();
-  const app = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as never, { rawBody, logger });
+  const app = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as any, { rawBody, logger });
   await app.listen(0, '127.0.0.1');
   return app;
 }

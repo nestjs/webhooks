@@ -225,7 +225,7 @@ export async function startReceiver(adapter: AdapterName, setup: ReceiverSetup =
     builder = setup.override(builder);
   }
   const moduleRef = await builder.compile();
-  const app = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as never, {
+  const app = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as any, {
     rawBody: true,
     logger: setup.logger ?? false,
   });
