@@ -129,7 +129,7 @@ describe.each(adapters.map((a) => a.name))('receiving on %s', (adapter: AdapterN
 
   beforeEach(async () => {
     const moduleRef = await Test.createTestingModule({ imports: [ReceiverModule] }).compile();
-    app = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as never, { rawBody: true, logger: false });
+    app = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as any, { rawBody: true, logger: false });
     await app.listen(0, '127.0.0.1');
     seen = app.get(Seen);
     events.length = 0;

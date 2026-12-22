@@ -56,7 +56,7 @@ describe.each(adapters.map((a) => a.name))('delivering to a partner running %s',
 
   async function startPartner(secrets: string[]) {
     const moduleRef = await Test.createTestingModule({ imports: [partnerModule(secrets)] }).compile();
-    partner = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as never, { rawBody: true, logger: false });
+    partner = moduleRef.createNestApplication(adapters.find((a) => a.name === adapter)!.create() as any, { rawBody: true, logger: false });
     await partner.listen(0, '127.0.0.1');
     url = `http://127.0.0.1:${(partner.getHttpServer().address() as AddressInfo).port}`;
   }
