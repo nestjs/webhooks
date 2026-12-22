@@ -302,16 +302,16 @@ SELECT count(*)::text AS n FROM created`,
     const at = ms(p, now);
     const message = MESSAGE_COLUMNS.map((column) => `m.${column}::text AS ${MESSAGE_PREFIX}${column}`).join(', ');
     const rows = await this.executor.query<SqlRow>(
-      `WITH claimed AS (
+      `WITH due AS MATERIALIZED (
+  SELECT d.id FROM ${this.t.deliveries} d
+  WHERE d.status = 'pending' AND d.next_attempt_at <= ${at} AND (d.lease_until IS NULL OR d.lease_until <= ${at})
+  ORDER BY d.next_attempt_at, d.created_at, d.id
+  LIMIT ${p.int(limit)}
+  FOR UPDATE SKIP LOCKED
+), claimed AS (
   UPDATE ${this.t.deliveries}
   SET lease_owner = ${p.text(owner)}, lease_until = ${ms(p, now + leaseMs)}
-  WHERE id IN (
-    SELECT d.id FROM ${this.t.deliveries} d
-    WHERE d.status = 'pending' AND d.next_attempt_at <= ${at} AND (d.lease_until IS NULL OR d.lease_until <= ${at})
-    ORDER BY d.next_attempt_at, d.created_at, d.id
-    LIMIT ${p.int(limit)}
-    FOR UPDATE SKIP LOCKED
-  )
+  WHERE id IN (SELECT id FROM due)
   RETURNING *
 )
 SELECT ${columns(DELIVERY_COLUMNS, 'claimed')}, ${message}

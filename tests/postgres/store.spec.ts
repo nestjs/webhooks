@@ -151,6 +151,17 @@ describe.each(targets)('PostgresWebhookStore $name', ({ open, postgres, skip }) 
     expect(await store.pruneDeliveries(2_101.5)).toBe(1);
   });
 
+  it('claims `limit` deliveries on a table analysed while it was empty', async () => {
+    const m = message();
+    await store.createDeliveries(m, [delivery(m, 'ep_old_1'), delivery(m, 'ep_old_2')]);
+    // PostgreSQL now takes the table for one page with no rows, and plans the claim for that.
+    await client.executor.query(`DELETE FROM ${SCHEMA}.deliveries`);
+    await client.executor.query(`ANALYZE ${SCHEMA}.deliveries`);
+    await store.createDeliveries(m, [delivery(m, 'ep_1'), delivery(m, 'ep_2'), delivery(m, 'ep_3')]);
+
+    expect(await store.claimDeliveries({ owner: 'w1', now: 1_000, leaseMs: 100, limit: 1 })).toHaveLength(1);
+  });
+
   it('fans a message out to more endpoints than one statement takes parameters for, once', async () => {
     const m = message();
     const endpoints = Array.from({ length: 5_000 }, (_, i) => `ep_${String(i).padStart(4, '0')}`);
