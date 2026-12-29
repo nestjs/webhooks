@@ -255,7 +255,7 @@ describe('retry options', () => {
   });
 });
 
-describe('pausing an endpoint that asks for a breather', () => {
+describe('pausing an endpoint that asks for a breather, or hangs', () => {
   it.each([502, 503, 504])('pauses for 5s after a %i without Retry-After, capped by backoff.maxDelay', async (status) => {
     const run = async (retry: WebhookRetryOptions) => {
       const t = await sendingApp({ retry });
@@ -275,6 +275,55 @@ describe('pausing an endpoint that asks for a breather', () => {
     const capped = await run({ attempts: 3, backoff: { delay: '100ms', maxDelay: '2s', jitter: 'none' } });
     expect(capped).toBeGreaterThanOrEqual(2_000);
     expect(capped).toBeLessThan(3_000);
+  });
+
+  it('pauses an endpoint that hung, so its backlog does not hold back the others', async () => {
+    const t = await sendingApp({ retry: noJitter, delivery: { timeout: '50ms' }, worker: { enabled: false, batchSize: 2 } });
+    const hung = await t.endpoints.create({ url: 'https://hung.example/', eventTypes: ['*'], tenant: 'hung' });
+    await t.endpoints.create({ url: 'https://healthy.example/', eventTypes: ['*'], tenant: 'healthy' });
+    t.transport.respondWith((request) => (request.endpointId === hung.id ? new Promise<never>(() => {}) : 200));
+    await t.transaction((tx) => t.webhooks.dispatch(tx, [1, 2, 3, 4].map((data) => ({ type: 'a.b', tenant: 'hung', data }))));
+    expect(await t.flush()).toMatchObject({ claimed: 2, retried: 1, released: 1 });
+    await t.transaction((tx) => t.webhooks.dispatch(tx, { type: 'a.b', tenant: 'healthy', data: 1 }));
+
+    // The rest of its backlog is put off without an attempt, and leaves the next batch to the others.
+    expect(await t.flush()).toMatchObject({ claimed: 2, released: 2 });
+    expect(await t.worker.runOnce()).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(t.transport.filter({ endpointId: hung.id })).toHaveLength(1);
+    await t.close();
+  });
+
+  it('sends the other deliveries of an endpoint that hung on one message before it retries that one', async () => {
+    const clock = controllableClock();
+    const t = await sendingApp({ retry: noJitter, delivery: { timeout: '50ms' } });
+    await t.endpoints.create({ url: 'https://a.example/', eventTypes: ['*'] });
+    t.transport.respondWith((request) => (request.type === 'a.hangs' ? new Promise<never>(() => {}) : 200));
+    await t.transaction((tx) => t.webhooks.dispatch(tx, { type: 'a.hangs', data: {} }));
+    clock.advance(1);
+    await t.transaction((tx) => t.webhooks.dispatch(tx, [{ type: 'a.b', data: 1 }, { type: 'a.b', data: 2 }]));
+    expect(await t.flush()).toMatchObject({ claimed: 3, retried: 1, released: 2 });
+
+    clock.advance(1_000);
+    expect(await t.worker.runOnce()).toMatchObject({ claimed: 3, delivered: 2, retried: 1 });
+    expect(t.transport.sent.map((sent) => sent.type)).toEqual(['a.hangs', 'a.b', 'a.b', 'a.hangs']);
+    await t.close();
+  });
+
+  it.each<[string, WebhookRetryOptions | false, number]>([
+    ['until just before its retry', { attempts: 3, backoff: { delay: '2s', jitter: 'none' } }, 1_999],
+    ['for 5s when its retry comes later', { attempts: 3, backoff: { delay: '1m', jitter: 'none' } }, 5_000],
+    ['for 5s when it has no retry left', false, 5_000],
+  ])('pauses an endpoint that hung %s', async (_, retry, pauseMs) => {
+    const t = await sendingApp({ retry, delivery: { timeout: '50ms' } });
+    await t.endpoints.create({ url: 'https://hung.example/', eventTypes: ['*'] });
+    t.transport.respondWith(() => new Promise<never>(() => {}));
+    await t.transaction((tx) => t.webhooks.dispatch(tx, [{ type: 'a.b', data: 1 }, { type: 'a.b', data: 2 }]));
+    const before = Date.now();
+    expect(await t.flush()).toMatchObject({ claimed: 2, released: 1 });
+    const held = (await t.deliveries.list({})).find((d) => d.attempts === 0)!;
+    expect(held.nextAttemptAt! - before).toBeGreaterThanOrEqual(pauseMs);
+    expect(held.nextAttemptAt! - before).toBeLessThan(pauseMs + 1_000);
+    await t.close();
   });
 
   it('does not pause on other failures: the rest of the batch still goes out', async () => {

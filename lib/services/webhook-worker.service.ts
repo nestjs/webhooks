@@ -24,7 +24,7 @@ import { WebhookTransport } from '../transports/webhook.transport.js';
 import type { WebhookTransportResponse } from '../interfaces/webhook-transport.interface.js';
 import type { WebhookWorkerRunResult } from '../interfaces/webhook-worker.interface.js';
 
-type Outcome = { kind: 'delivered' | 'retried' | 'failed' | 'lost'; throttleMs?: number };
+type Outcome = { kind: 'delivered' | 'retried' | 'failed' | 'lost'; pauseUntil?: number };
 
 /** Statuses that ask the sender to slow down: the endpoint is paused in this worker. */
 const THROTTLE_STATUSES = new Set([429, 502, 503, 504]);
@@ -41,8 +41,9 @@ const PAUSE_SWEEP_SIZE = 1_000;
  *   overwrite what the worker that re-claimed the delivery recorded.
  * - An endpoint's deliveries in a batch go one at a time; endpoints go in parallel
  *   (`worker.concurrency`). A 429, 502, 503 or 504 pauses the endpoint in this worker for
- *   `Retry-After` (5s without one, `backoff.maxDelay` at most): the rest of its batch and its
- *   deliveries in later batches are released to that time without an attempt.
+ *   `Retry-After` (5s without one, `backoff.maxDelay` at most), and a timeout until just before
+ *   the retry (5s at most): the rest of its batch and its deliveries in later batches are
+ *   released to that time without an attempt.
  * - The endpoint is read again before each attempt: a disable, a delete, a new URL or a rotation
  *   applies to the rest of the batch (the attempt in flight goes out as it started).
  * - Every attempt is signed at send time: a fresh `webhook-timestamp`, the same `webhook-id`.
@@ -57,7 +58,7 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
   private loop: Promise<void> | undefined;
   private again = false;
   private readonly runs = new Set<Promise<WebhookWorkerRunResult>>();
-  /** Endpoints that asked for a breather, by id: no attempt in this worker until then. */
+  /** Endpoints that asked for a breather or hung, by id: no attempt in this worker until then. */
   private readonly pausedUntil = new Map<string, number>();
   private inFlight = 0;
   private inWorkerContext: <R>(fn: () => R) => R = (fn) => fn();
@@ -221,7 +222,7 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
     const endpointId = group[0]!.delivery.endpointId;
     const pausedUntil = this.pausedUntil.get(endpointId);
     if (pausedUntil !== undefined) {
-      // It asked for a breather in an earlier batch: nothing goes out until then.
+      // It asked for a breather or hung in an earlier batch: nothing goes out until then.
       if (pausedUntil > Date.now()) {
         return this.release(group, owner, result, pausedUntil);
       }
@@ -248,10 +249,9 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
         result.leaseLost++;
       }
 
-      if (outcome.throttleMs !== undefined) {
-        const until = Date.now() + outcome.throttleMs;
-        this.pause(endpointId, until);
-        return this.release(group.slice(i + 1), owner, result, until);
+      if (outcome.pauseUntil !== undefined) {
+        this.pause(endpointId, outcome.pauseUntil);
+        return this.release(group.slice(i + 1), owner, result, outcome.pauseUntil);
       }
     }
   }
@@ -356,9 +356,6 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
       this.emit({ type: 'endpoint-disabled', endpointId: endpoint.id, tenant: endpoint.tenant, reason });
     }
 
-    const throttleMs =
-      statusCode !== null && THROTTLE_STATUSES.has(statusCode) ? (retryAfterMs ?? Math.min(DEFAULT_THROTTLE_MS, this.maxRetryAfter())) : undefined;
-
     if (!retryable || attempt >= this.config.retry.attempts) {
       const reason: WebhookDeliveryFailureReason = retryable ? 'exhausted' : 'rejected';
       this.logger.warn(`Webhook delivery ${delivery.id} (${delivery.type}) failed after ${attempt} attempt(s) (${reason}): ${log.error}`);
@@ -367,7 +364,7 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
         event: { type: 'delivery-failed', delivery, error: failure, statusCode, attempt, reason },
         kind: 'failed',
       });
-      return { ...outcome, throttleMs };
+      return { ...outcome, pauseUntil: this.pauseUntil(now, failure, statusCode, retryAfterMs) };
     }
 
     const delayMs = Math.max(this.backoff(attempt, failure, delivery), retryAfterMs ?? 0);
@@ -379,7 +376,7 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
       event: { type: 'retry-scheduled', delivery, error: failure, statusCode, attempt, delayMs },
       kind: 'retried',
     });
-    return { ...outcome, throttleMs };
+    return { ...outcome, pauseUntil: this.pauseUntil(now, failure, statusCode, retryAfterMs, now + delayMs) };
   }
 
   /** Signs with every live secret and sends, within `delivery.timeout` even if the transport ignores its signal. */
@@ -498,6 +495,21 @@ export class WebhookWorker implements OnApplicationBootstrap, OnModuleDestroy {
       this.logger.error(`retry.backoff failed, using the default: ${describeError(backoffError)}`);
       return computeBackoff(resolveRetry(undefined).backoff, attempt, error, delivery);
     }
+  }
+
+  /**
+   * When the pause that a failed attempt gives its endpoint ends, if it gives one. An endpoint that hung would hold the
+   * batch for another `delivery.timeout`; its pause ends before the retry, so its other deliveries go first.
+   */
+  private pauseUntil(now: number, failure: unknown, statusCode: number | null, retryAfterMs?: number, retryAt = Infinity): number | undefined {
+    const defaultEnd = now + Math.min(DEFAULT_THROTTLE_MS, this.maxRetryAfter());
+    if (failure instanceof WebhookDeliveryTimeoutError) {
+      return Math.min(defaultEnd, retryAt - 1);
+    }
+    if (statusCode === null || !THROTTLE_STATUSES.has(statusCode)) {
+      return undefined;
+    }
+    return retryAfterMs === undefined ? defaultEnd : now + retryAfterMs;
   }
 
   /** A `Retry-After` longer than the backoff's cap (1 day with a custom function) isn't honored beyond it. */
